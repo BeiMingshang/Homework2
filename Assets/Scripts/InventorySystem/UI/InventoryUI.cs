@@ -64,6 +64,30 @@ namespace InventorySystem.UI
 
         #endregion
 
+        #region Unity Methods
+
+        /// <summary>
+        /// 运行时自动查找当前物体上的 CanvasGroup 并收集子层所有槽位。
+        /// </summary>
+        private void Awake()
+        {
+            // 自动查找同一 GameObject 上的 CanvasGroup
+            m_canvasGroup = GetComponent<CanvasGroup>();
+            if (m_canvasGroup == null)
+                m_canvasGroup = gameObject.AddComponent<CanvasGroup>();
+
+            // 初始状态：隐藏，不阵射，不可交互〔和 SetActive(false) 等效但 GameObject 保持活跃〕
+            m_canvasGroup.alpha = 0f;
+            m_canvasGroup.blocksRaycasts = false;
+            m_canvasGroup.interactable = false;
+
+            // 自动收集所有子层中的 SlotUI 组件
+            m_slotList.Clear();
+            m_slotList.AddRange(GetComponentsInChildren<SlotUI>(true));
+        }
+
+        #endregion
+
         #region Private Methods
 
         /// <summary>
@@ -72,19 +96,23 @@ namespace InventorySystem.UI
         private IEnumerator PanelFadeInCoroutine()
         {
             m_isAnimating = true;
-            m_canvasGroup.gameObject.SetActive(true);
+
+            // 先开启交互，然后渐入
+            m_canvasGroup.blocksRaycasts = true;
+            m_canvasGroup.interactable = true;
             m_canvasGroup.alpha = 0f;
-            transform.localScale = Vector3.one * 0.8f;
+            transform.localScale = Vector3.one * 0.85f;
 
             float duration = 0.25f;
             float time = 0f;
-
             while (time < duration)
             {
                 time += Time.deltaTime;
                 float t = time / duration;
+                // 平滑缓动
+                t = t * t * (3f - 2f * t);
                 m_canvasGroup.alpha = Mathf.Lerp(0f, 1f, t);
-                transform.localScale = Vector3.Lerp(Vector3.one * 0.8f, Vector3.one, t);
+                transform.localScale = Vector3.Lerp(Vector3.one * 0.85f, Vector3.one, t);
                 yield return null;
             }
 
@@ -102,18 +130,21 @@ namespace InventorySystem.UI
 
             float duration = 0.2f;
             float time = 0f;
-
             while (time < duration)
             {
                 time += Time.deltaTime;
                 float t = time / duration;
+                t = t * t * (3f - 2f * t);
                 m_canvasGroup.alpha = Mathf.Lerp(1f, 0f, t);
-                transform.localScale = Vector3.Lerp(Vector3.one, Vector3.one * 0.8f, t);
+                transform.localScale = Vector3.Lerp(Vector3.one, Vector3.one * 0.85f, t);
                 yield return null;
             }
 
             m_canvasGroup.alpha = 0f;
-            m_canvasGroup.gameObject.SetActive(false);
+            transform.localScale = Vector3.one;
+            // 不调用 SetActive(false)，用 blocksRaycasts 和 interactable 控制交互
+            m_canvasGroup.blocksRaycasts = false;
+            m_canvasGroup.interactable = false;
             m_isAnimating = false;
         }
 
@@ -124,12 +155,12 @@ namespace InventorySystem.UI
         /// <summary>
         /// 被用作统一处理面板透明度和屏蔽阻挡的总画布控制器。
         /// </summary>
-        [SerializeField] private CanvasGroup m_canvasGroup;
+        private CanvasGroup m_canvasGroup;
 
         /// <summary>
         /// 已静态绑定铺设完成的下属所有格子UI控制端序列结构。
         /// </summary>
-        [SerializeField] private List<SlotUI> m_slotList = new List<SlotUI>();
+        private List<SlotUI> m_slotList = new List<SlotUI>();
 
         /// <summary>
         /// 是否正在展示背包层逻辑开关段落锁定旗标。

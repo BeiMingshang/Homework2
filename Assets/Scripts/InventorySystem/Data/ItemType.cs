@@ -6,10 +6,19 @@ namespace InventorySystem.Data
     /// </summary>
     public enum ItemType
     {
+        /// <summary> 武器 </summary>
         Weapon,
+
+        /// <summary> 防具 </summary>
         Armor,
+
+        /// <summary> 消耗品 </summary>
         Consumable,
+
+        /// <summary> 材料 </summary>
         Material,
+
+        /// <summary> 杂项 </summary>
         Misc
     }
 }

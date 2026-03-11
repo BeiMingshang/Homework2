@@ -42,6 +42,15 @@ namespace InventorySystem.Managers
         }
 
         /// <summary>
+        /// 强制从本地持久化文件重新加载数据并触发全局刷新事件。
+        /// </summary>
+        public void InventoryDataForceLoad()
+        {
+            InventoryDataInit();
+            EventOnInventoryDataUpdate?.Invoke();
+        }
+
+        /// <summary>
         /// 尝试往背包内存储指定物品数据对象和固定数量值。
         /// </summary>
         public bool ItemStoreAdd(ItemData itemDataToAdd, int amountToAdd)
@@ -116,9 +125,38 @@ namespace InventorySystem.Managers
         }
 
         /// <summary>
-        /// 执行同等网格内两个物品位置互相调换事件（用于UI上拖拽落点处理）。
+        /// 将指定槽位的可堆叠物品对半拆分并转移到一个新的空槽位。
         /// </summary>
-        public void InventoryGridSwap(int sourceIndex, int targetIndex)
+        public void ItemStoreSplit(int slotIndex)
+        {
+            if (slotIndex < 0 || slotIndex >= m_inventoryData.m_slots.Count) return;
+
+            var slot = m_inventoryData.m_slots[slotIndex];
+            if (slot.IsEmptyCheck() || slot.m_amount <= 1) return;
+
+            int splitAmount = slot.m_amount / 2;
+
+            // 找一个空槽放拆分开的数量
+            for (int i = 0; i < m_inventoryData.m_slots.Count; i++)
+            {
+                if (m_inventoryData.m_slots[i].IsEmptyCheck())
+                {
+                    m_inventoryData.m_slots[i].m_itemId = slot.m_itemId;
+                    m_inventoryData.m_slots[i].m_amount = splitAmount;
+                    
+                    slot.m_amount -= splitAmount;
+                    EventOnInventoryDataUpdate?.Invoke();
+                    return;
+                }
+            }
+             // 如果没空槽就静默失败，不报错
+        }
+
+        /// <summary>
+        /// 执行同等网格内两个物品位置的拖拽放置处理。
+        /// 如果目标物品与自身ID相同且未达堆叠上限，则执行合并逻辑；否则互换位置。
+        /// </summary>
+        public void InventoryGridSwap(int sourceIndex, int targetIndex, Dictionary<int, ItemData> itemDatabase = null)
         {
             if (sourceIndex < 0 || sourceIndex >= m_inventoryData.m_slots.Count ||
                 targetIndex < 0 || targetIndex >= m_inventoryData.m_slots.Count) return;
@@ -126,7 +164,31 @@ namespace InventorySystem.Managers
             var sourceSlot = m_inventoryData.m_slots[sourceIndex];
             var targetSlot = m_inventoryData.m_slots[targetIndex];
 
-            // 纯数据交换互换处理
+            // 1. 如果目标是相同物品，并且有数据库支持，尝试合并堆叠
+            if (itemDatabase != null && !targetSlot.IsEmptyCheck() && sourceSlot.m_itemId == targetSlot.m_itemId)
+            {
+                if (itemDatabase.TryGetValue(targetSlot.m_itemId, out var itemConfig))
+                {
+                    int spaceLeft = itemConfig.m_maxStack - targetSlot.m_amount;
+                    if (spaceLeft > 0)
+                    {
+                        // 计算能移动多少过去
+                        int amountToMove = Mathf.Min(sourceSlot.m_amount, spaceLeft);
+                        targetSlot.m_amount += amountToMove;
+                        sourceSlot.m_amount -= amountToMove;
+
+                        // 如果源槽位被彻底搬空，则清空源数据
+                        if (sourceSlot.m_amount <= 0)
+                        {
+                            sourceSlot.SlotDataClear();
+                        }
+                        EventOnInventoryDataUpdate?.Invoke();
+                        return; // 合并完成，直接返回
+                    }
+                }
+            }
+
+            // 2. 否则，执行常规的互相位置调换（纯数据交换）
             int tempId = sourceSlot.m_itemId;
             int tempAmount = sourceSlot.m_amount;
 
@@ -154,12 +216,13 @@ namespace InventorySystem.Managers
 
         /// <summary>
         /// 触发背包内现有槽位按照物品ID数字大小规则完全重新排序整理逻辑。
+        /// 会自动合并同类可堆叠物品。
         /// </summary>
-        public void InventoryGridSortById()
+        public void InventoryGridSortById(Dictionary<int, ItemData> itemDatabase)
         {
             if (m_inventoryData == null) return;
             var validItems = m_inventoryData.m_slots.Where(s => !s.IsEmptyCheck()).OrderBy(s => s.m_itemId).ToList();
-            InventorySortApply(validItems);
+            InventorySortPackAndApply(validItems, itemDatabase);
         }
 
         /// <summary>
@@ -186,7 +249,7 @@ namespace InventorySystem.Managers
                 return a.m_itemId.CompareTo(b.m_itemId);
             });
 
-            InventorySortApply(validItems);
+            InventorySortPackAndApply(validItems, itemDatabase);
         }
 
         /// <summary>
@@ -221,20 +284,74 @@ namespace InventorySystem.Managers
         }
 
         /// <summary>
-        /// 内部执行全新排列好的重组列表至原底层存货数据的逐层覆盖覆写操作。
+        /// 内部执行：先尝试将同类物品合并堆叠，然后将排列好的重组列表覆写到原底层数据中。
         /// </summary>
-        private void InventorySortApply(List<ItemSlot> sortedList)
+        private void InventorySortPackAndApply(List<ItemSlot> sortedList, Dictionary<int, ItemData> itemDatabase)
         {
-            // 在修改现有引用之前将其内容清理干净防止残留
+            var packedSnapshot = new List<(int id, int amount)>();
+
+            // 1. 合并堆叠
+            foreach (var slot in sortedList)
+            {
+                int remaining = slot.m_amount;
+                int maxStack = 1;
+                
+                if (itemDatabase != null && itemDatabase.TryGetValue(slot.m_itemId, out var data))
+                {
+                    maxStack = data.m_maxStack;
+                }
+
+                // 尝试塞入已知但未满的同类堆叠中
+                for (int i = 0; i < packedSnapshot.Count; i++)
+                {
+                    var packed = packedSnapshot[i];
+                    if (packed.id == slot.m_itemId && packed.amount < maxStack)
+                    {
+                        int space = maxStack - packed.amount;
+                        if (remaining <= space)
+                        {
+                            packedSnapshot[i] = (packed.id, packed.amount + remaining);
+                            remaining = 0;
+                            break;
+                        }
+                        else
+                        {
+                            packedSnapshot[i] = (packed.id, maxStack);
+                            remaining -= space;
+                        }
+                    }
+                }
+
+                // 如果还有剩余，开新格子
+                while (remaining > 0)
+                {
+                    if (remaining <= maxStack)
+                    {
+                        packedSnapshot.Add((slot.m_itemId, remaining));
+                        remaining = 0;
+                    }
+                    else
+                    {
+                        packedSnapshot.Add((slot.m_itemId, maxStack));
+                        remaining -= maxStack;
+                    }
+                }
+            }
+
+            // 2. 清空所有槽位
             for (int i = 0; i < m_inventoryData.m_slots.Count; i++)
             {
                 m_inventoryData.m_slots[i].SlotDataClear();
             }
 
-            for (int i = 0; i < sortedList.Count; i++)
+            // 3. 将快照重写回前几个槽位
+            for (int i = 0; i < packedSnapshot.Count; i++)
             {
-                m_inventoryData.m_slots[i].m_itemId = sortedList[i].m_itemId;
-                m_inventoryData.m_slots[i].m_amount = sortedList[i].m_amount;
+                if (i < m_inventoryData.m_slots.Count)
+                {
+                    m_inventoryData.m_slots[i].m_itemId = packedSnapshot[i].id;
+                    m_inventoryData.m_slots[i].m_amount = packedSnapshot[i].amount;
+                }
             }
 
             EventOnInventoryDataUpdate?.Invoke();
